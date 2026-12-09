@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attention Dynamics</title>
+<style>
+:root{color-scheme:light;--ink:#182522;--muted:#4d625a;--line:#cfdbd3;--paper:#f6f7f1;--panel:#fff;--accent:#096856;--warm:#9d4429}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{width:min(1140px,100% - 40px);margin:auto;padding:50px 0 36px}
+h1,h2{margin:0;font-family:Georgia,serif;font-weight:500;line-height:1.1}
+h1{font-size:clamp(2.8rem,7vw,5.3rem);letter-spacing:-.06em}
+h2{font-size:1.7rem}
+header p{max-width:650px;margin:15px 0 27px;font-size:1.15rem}
+nav{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:18px}
+button,select{font:inherit;color:inherit;background:white;border:1px solid var(--line);padding:8px 13px;border-radius:5px;max-width:100%}
+button{cursor:pointer}button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+:focus-visible{outline:3px solid var(--warm);outline-offset:3px}
+.panel{border:1px solid var(--line);background:var(--panel);border-radius:9px;padding:clamp(14px,3vw,26px)}
+.controls{display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:15px;margin-bottom:21px}
+label{display:grid;gap:5px;font-weight:650;font-size:.88rem}
+.details{color:var(--muted);font-size:.92rem}
+.summary{min-height:49px;margin:14px 0 8px}
+figure{margin:0}
+svg{display:block;width:100%;height:auto}
+figcaption{color:var(--muted);font-size:.88rem;margin:5px 0 18px}
+.table-wrap{overflow:auto;max-width:100%}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;text-align:left;white-space:nowrap;font-size:.9rem}
+th,td{padding:9px;border-bottom:1px solid var(--line)}
+thead th{background:#eef3ef}
+.table-wrap tr :first-child{position:sticky;left:0;background:#fff;z-index:1}
+.table-wrap thead tr :first-child{background:#eef3ef}
+.yes{color:var(--accent);font-weight:700}
+footer{margin:21px 0;color:var(--muted);font-size:.9rem}
+[hidden]{display:none!important}
+@media(max-width:600px){main{width:calc(100% - 24px);padding-top:32px}.controls{grid-template-columns:1fr}.summary{min-height:0}th,td{padding:7px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>Attention Dynamics</h1>
+<p>Can an exposure-aware ranker distribute attention more evenly across creators while keeping engagement close to its baseline?</p>
+</header>
+<nav aria-label="Evaluation">
+<button type="button" id="sim-button" aria-pressed="true">Creator simulation</button>
+<button type="button" id="emp-button" aria-pressed="false">MovieLens backtest</button>
+</nav>
+<section class="panel" aria-labelledby="panel-title">
+<div class="controls" id="sim-controls">
+<label>Scenario <select id="scenario"></select></label>
+<label>Observation horizon <select id="horizon"><option value="40">40 rounds</option><option value="20">20 rounds</option></select></label>
+<label>Maximum engagement loss <select id="margin"></select></label>
+</div>
+<div class="controls" id="emp-controls" hidden>
+<label>Held-out time window <select id="window"></select></label>
+</div>
+<h2 id="panel-title"></h2>
+<p class="details" id="design"></p>
+<p class="summary" id="summary" role="status"></p>
+<figure>
+<svg id="chart" viewBox="0 0 680 354" role="img" aria-labelledby="plot-title plot-description"></svg>
+<figcaption id="caption"></figcaption>
+</figure>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Detailed estimates">
+<table><thead id="head"></thead><tbody id="rows"></tbody></table>
+</div>
+</section>
+<footer>Exposure Gini ranges from 0 (equal exposure) toward 1 (more concentrated exposure). Simulation outcomes depend on the modeled market. MovieLens relevance is measured from ratings users chose to record.</footer>
+</main>
+<script type="application/json" id="study-data">__DATA__</script>
+<script>
+"use strict";
+const {simulation, empirical, margins, scenarioNotes} = JSON.parse(document.querySelector("#study-data").textContent);
+const compact = window.matchMedia("(max-width: 600px)");
+const byId = (id) => document.getElementById(id);
+const scenario = byId("scenario"), horizon = byId("horizon"), margin = byId("margin"), windowSelect = byId("window");
+const format = (value, digits = 3) => (Math.abs(value) < .5 * 10 ** -digits ? 0 : value).toFixed(digits);
+const signed = (value, digits = 3) => (value > .5 * 10 ** -digits ? "+" : "") + format(value, digits);
+const option = (select, value, label) => select.add(new Option(label, value));
+const titleCase = (word) => word[0].toUpperCase() + word.slice(1);
+Object.keys(scenarioNotes).forEach((name) => option(scenario, name, titleCase(name)));
+margins.forEach((value) => option(margin, value, `${format(value * 100, 1)} clicks per 100 visits`));
+[...new Set(empirical.map((row) => row.window))].forEach((value) => option(windowSelect, value, `Window ${value}`));
+margin.value = "0.02";
+let mode = "sim";
+
+function drawPlot(points, options) {
+  const svg = byId("chart");
+  svg.replaceChildren();
+  function add(tag, attrs, label) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    Object.entries(attrs).forEach(([name, value]) => node.setAttribute(name, value));
+    if (label !== undefined) node.textContent = label;
+    svg.append(node);
+    return node;
+  }
+  add("title", { id: "plot-title" }, options.title);
+  add("desc", { id: "plot-description" }, "All plotted values are listed in the table below.");
+  const xValues = [0, ...points.flatMap((p) => [p.xlo, p.xhi])];
+  const yValues = [0, ...(options.threshold === null ? [] : [options.threshold]), ...points.flatMap((p) => [p.ylo, p.yhi])];
+  function domain(values) {
+    const lo = Math.min(...values), hi = Math.max(...values), span = Math.max(.01, hi - lo);
+    return [lo - .075 * span, hi + .075 * span];
+  }
+  const [xmin, xmax] = domain(xValues), [ymin, ymax] = domain(yValues);
+  const left = compact.matches ? 52 : 77, right = compact.matches ? 324 : 655;
+  const top = 21, bottom = compact.matches ? 219 : 286, labelSize = compact.matches ? 11 : 13;
+  svg.setAttribute("viewBox", `0 0 ${compact.matches ? 340 : 680} ${bottom + 64}`);
+  const x = (v) => left + (v - xmin) * (right - left) / (xmax - xmin);
+  const y = (v) => bottom - (v - ymin) * (bottom - top) / (ymax - ymin);
+  function line(x1, y1, x2, y2, stroke, dash, width = 1) {
+    add("line", {x1, y1, x2, y2, stroke, "stroke-dasharray": dash || "", "stroke-width": width});
+  }
+  for (let i = 0; i <= 4; i++) {
+    const xv = xmin + i * (xmax - xmin) / 4, yv = ymin + i * (ymax - ymin) / 4;
+    line(x(xv), top, x(xv), bottom, "#ebefeb");
+    line(left, y(yv), right, y(yv), "#ebefeb");
+    add("text", {x:x(xv), y:bottom+21, "text-anchor":"middle", fill:"#4d625a", "font-size":labelSize}, format(xv, 2));
+    add("text", {x:left-9, y:y(yv)+4, "text-anchor":"end", fill:"#4d625a", "font-size":labelSize}, format(yv, options.digits));
+  }
+  line(x(0), top, x(0), bottom, "#8a9d93", "4 5");
+  line(left, y(0), right, y(0), "#8a9d93", "4 5");
+  if (options.threshold !== null) line(left, y(options.threshold), right, y(options.threshold), "#9d4429", "7 4", 1.7);
+  add("text", {x:(left+right)/2, y:bottom+50, "text-anchor":"middle", "font-size":labelSize+2}, "Change in exposure Gini");
+  add("text", {x:13, y:(top+bottom)/2, transform:`rotate(-90 13 ${(top+bottom)/2})`, "text-anchor":"middle", "font-size":labelSize+1}, options.yLabel);
+  points.forEach((p) => {
+    const ink = p.baseline ? "#233831" : "#096856";
+    line(x(p.xlo), y(p.y), x(p.xhi), y(p.y), ink, "", 1.6);
+    line(x(p.x), y(p.ylo), x(p.x), y(p.yhi), ink, "", 1.6);
+    const mark = add("circle", {cx:x(p.x), cy:y(p.y), r:p.baseline ? 4 : 5.5, fill:p.pass || p.baseline ? ink : "#fff", stroke:ink, "stroke-width":2});
+    const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
+    title.textContent = p.label;
+    mark.append(title);
+  });
+}
+
+function table(headers, rows) {
+  const head = document.createElement("tr");
+  headers.forEach((label) => {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = label;
+    head.append(th);
+  });
+  byId("head").replaceChildren(head);
+  byId("rows").replaceChildren(...rows.map((values) => {
+    const row = document.createElement("tr");
+    values.forEach((value, index) => {
+      const cell = document.createElement(index === 0 ? "th" : "td");
+      if (index === 0) cell.scope = "row";
+      if (value === "Meets both") cell.className = "yes";
+      cell.textContent = value;
+      row.append(cell);
+    });
+    return row;
+  }));
+}
+
+function renderSimulation() {
+  const rows = simulation.filter((r) => r.scenario === scenario.value && r.period === +horizon.value && r.policy === "learned");
+  const passes = (r) => r.penalty > 0 && r.engagement_lo >= -Number(margin.value) && r.exposure_gini_hi < 0;
+  const qualified = rows.filter(passes);
+  const best = qualified.slice().sort((a,b) => a.exposure_gini - b.exposure_gini)[0];
+  byId("panel-title").textContent = "Engagement and creator exposure";
+  byId("design").textContent = `${rows[0].n} paired simulated markets · ${scenarioNotes[scenario.value]}`;
+  byId("summary").textContent = best ?
+    `${qualified.length} of ${rows.length - 1} penalties meet both criteria. Among them, λ = ${best.penalty} has the lowest mean exposure Gini (${format(best.exposure_gini)}).` :
+    `No tested penalty meets both criteria at this tolerance.`;
+  const interval = (r, name, factor = 1) => `${signed(r[name+"_delta"] * factor)} [${signed(r[name+"_lo"] * factor)}, ${signed(r[name+"_hi"] * factor)}]`;
+  drawPlot(rows.map((r) => ({
+    x:r.exposure_gini_delta, xlo:r.exposure_gini_lo, xhi:r.exposure_gini_hi,
+    y:100*r.engagement_delta, ylo:100*r.engagement_lo, yhi:100*r.engagement_hi,
+    baseline:r.penalty === 0, pass:passes(r), label:r.penalty ? `Penalty ${r.penalty}` : "Learned baseline"
+  })), {title:"Simulated engagement and exposure changes", yLabel:"Change in clicks per 100 visits", digits:1, threshold:-100*Number(margin.value)});
+  byId("caption").textContent = "Whiskers show simultaneous 95% intervals for the two decision outcomes. Filled green points meet both criteria. The brown line marks the maximum tolerated engagement loss.";
+  table(["Penalty", "Δ clicks / 100 visits [CI]", "Δ exposure Gini [CI]", "Δ click Gini", "Entrant exposure", "Decision"],
+    rows.map((r) => [r.penalty || "Baseline", interval(r,"engagement",100), interval(r,"exposure_gini"),
+      signed(r.click_gini_delta), `${format(r.entrant_share*100,1)}%`, r.penalty ? (passes(r) ? "Meets both" : "Does not meet both") : "Reference"]));
+}
+
+function renderEmpirical() {
+  const rows = empirical.filter((r) => r.window === +windowSelect.value);
+  const baseline = rows.find((r) => r.policy === "svd" && !r.penalty);
+  const date = new Date(baseline.cutoff_utc * 1000).toISOString().slice(0,10);
+  byId("panel-title").textContent = "Held-out ratings and movie exposure";
+  byId("design").textContent = `Test begins ${date} UTC · ${baseline.users} eligible users · ${baseline.items.toLocaleString()} train-known films`;
+  byId("summary").textContent = `The unpenalized SVD ranker has NDCG@10 of ${format(baseline.ndcg)} and exposure Gini of ${format(baseline.exposure_gini)}.`;
+  drawPlot(rows.map((r) => {
+    const x = r.exposure_gini - baseline.exposure_gini, y = r.ndcg - baseline.ndcg;
+    return {x, xlo:x, xhi:x, y, ylo:y, yhi:y, baseline:r === baseline, pass:false,
+      label:r.policy === "popularity" ? "Popularity" : `SVD penalty ${r.penalty}`};
+  }), {title:"MovieLens ranking relevance and exposure changes", yLabel:"Change in NDCG@10", digits:3, threshold:null});
+  byId("caption").textContent = "Points are descriptive changes from unpenalized SVD. Exposure is assigned by the backtest ranker using position discounts. The four windows describe time variation.";
+  table(["Ranker", "NDCG@10", "Recall@10", "Exposure Gini", "Catalog coverage"], rows.map((r) =>
+    [r.policy === "popularity" ? "Popularity" : `SVD · ${r.penalty}`,
+      format(r.ndcg), format(r.recall), format(r.exposure_gini), `${format(100*r.coverage,1)}%`]));
+}
+
+function render() {
+  const sim = mode === "sim";
+  byId("sim-controls").hidden = !sim;
+  byId("emp-controls").hidden = sim;
+  byId("sim-button").setAttribute("aria-pressed", sim);
+  byId("emp-button").setAttribute("aria-pressed", !sim);
+  if (sim) renderSimulation(); else renderEmpirical();
+}
+byId("sim-button").addEventListener("click", () => { mode = "sim"; render(); });
+byId("emp-button").addEventListener("click", () => { mode = "emp"; render(); });
+[scenario, horizon, margin, windowSelect].forEach((control) => control.addEventListener("change", render));
+compact.addEventListener("change", render);
+render();
+</script>
+</body>
+</html>
