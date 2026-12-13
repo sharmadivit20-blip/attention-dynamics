@@ -4,14 +4,14 @@ Can exposure-aware recommendation reduce creator attention inequality while pres
 
 ## Explore the results
 
-The interactive results are currently available as a standalone HTML download. [Open the results file on GitHub](index.html), click **Download raw file**, then open `index.html` in your browser. The saved results are embedded in the file, so you can compare simulation scenarios and explore the MovieLens backtest without installing Python or rerunning the analysis.
+[Open the interactive results](https://sharmadivit20-blip.github.io/attention-dynamics/) to compare market scenarios and explore the MovieLens backtest. For offline use, [download the standalone HTML](https://raw.githubusercontent.com/sharmadivit20-blip/attention-dynamics/main/index.html) and open it in a browser.
 
 ## Key findings
 
 In the 40-round reference simulation, penalty **0.06** reduced exposure Gini from **0.758 to 0.695**. The paired change in engagement was **−0.35 clicks per 100 visits** (simultaneous 95% CI **−0.87 to +0.17**), within a tolerance of one click per 100 visits. An independent seed block reached the same decision. Under social proof, the same penalty lost **4.50 clicks per 100 visits**. MovieLens tests ranked relevance against self-selected ratings and carries no live engagement result.
 
 - [Research report](docs/REPORT.md)
-- [Methods and adversarial review](docs/METHODS.md)
+- [Methods and robustness checks](docs/METHODS.md)
 - [Audit of the original implementation](docs/ORIGINAL_AUDIT.md)
 
 ## Reproduce
